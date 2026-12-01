@@ -51,9 +51,9 @@ def _node(o, parent_obj, parent_idx, pipeline, skins=None, skin_bones=None):
         n.bone_id = bone
         n.rig_root = bool(_sel().get_prop(o, 'animobj_empty_root', False))
     if kind == 'MESH':
-        n.mesh = sr.mesh_data(o)
-        n.materials = sr.materials_and_ids(o, n.mesh)
         n.flags = export_flags(sr.flags(o), pipeline)
+        n.mesh = sr.mesh_data(o, read_normals=n.flags['export_normals'])
+        n.materials = sr.materials_and_ids(o, n.mesh)
         skin = (skins or {}).get(o)
         if skin:
             if len(skin) != len(n.mesh.verts):

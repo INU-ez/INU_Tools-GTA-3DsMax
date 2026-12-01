@@ -242,6 +242,27 @@ def put_field(nodes, key, value):
     set_prop(nodes, key, value)
 
 
+def ide_edit_targets(active):
+    """Shared IDE edits affect selected models, never collision geometry."""
+    if active is None:
+        return []
+    nodes = selected_meshes()
+    if active not in nodes:
+        nodes = [active]
+    return [n for n in nodes if get_prop(n, 'type', 'OBJ').upper() not in ('COL', 'SHA')]
+
+
+def edit_ide_flags(active, value, bit=None):
+    nodes = ide_edit_targets(active)
+    with undo_block('INU: IDE flags'):
+        for node in nodes:
+            flags = int(value)
+            if bit is not None:
+                old = get_prop(node, 'ide_flags', 0)
+                flags = (old | bit) if value else (old & ~bit)
+            set_prop([node], 'ide_flags', flags)
+
+
 def node_by_handle(handle):
     if int(handle or 0) <= 0:
         return None

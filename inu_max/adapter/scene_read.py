@@ -66,7 +66,7 @@ def full_result():
 # массивы плоские; отсутствующий канал — undefined.
 _MXS = r'''
 global inuMeshData
-fn inuMeshData node = (
+fn inuMeshData node readNormals:true = (
     -- MAXScript НЕ различает регистр: m и M, f и F — одна переменная!
     -- меш — в системе ОБЪЕКТА (node.mesh), а не мира (snapshotAsMesh):
     -- у модели далеко от 0,0,0 путь «мир → обратно» терял точность float32
@@ -89,8 +89,10 @@ fn inuMeshData node = (
     -- нормали — временным Edit_Normals НАВЕРХУ стека: getFaceRNormals
     -- не видит явных нормалей (Edit Normals / импорт) и отдал бы гладкие
     local enm = undefined
-    local oldSel = selection as array
-    local oldMode = getCommandPanelTaskMode()
+    local oldSel = #(), oldMode = undefined
+    if readNormals do (
+    oldSel = selection as array
+    oldMode = getCommandPanelTaskMode()
     try (
         enm = Edit_Normals()
         addModifier node enm
@@ -99,6 +101,7 @@ fn inuMeshData node = (
         modPanel.setCurrentObject enm
         if (enm.GetNumFaces node:node) != msh.numfaces do (deleteModifier node enm; enm = undefined)
     ) catch (enm = undefined)
+    )
     -- нормали Edit_Normals — в системе объекта; в систему узла
     local o2n = node.objectTransform * inv
     local o2nT = o2n.row4
@@ -106,6 +109,7 @@ fn inuMeshData node = (
         local fc = getFace msh k
         append outF (fc.x as integer); append outF (fc.y as integer); append outF (fc.z as integer)
         append outM (getFaceMatID msh k)
+        if readNormals do (
         local rn = #()
         if enm != undefined then (
             for c = 1 to 3 do (
@@ -124,10 +128,13 @@ fn inuMeshData node = (
         for nrm in rn do (
             append outN nrm.x; append outN nrm.y; append outN nrm.z
         )
+        )
     )
     if enm != undefined do deleteModifier node enm
-    if oldSel.count > 0 then select oldSel else clearSelection()
-    setCommandPanelTaskMode oldMode
+    if readNormals do (
+        if oldSel.count > 0 then select oldSel else clearSelection()
+        setCommandPanelTaskMode oldMode
+    )
     local res = #(outV, outF, outM, outN)
     for ch in #(1, 2, 0, -1, -2) do (
         if meshop.getMapSupport msh ch then (
@@ -241,16 +248,17 @@ def _faces(flat):
     return [(a - 1, b - 1, c - 1) for (a, b, c) in _triples(flat, int)]
 
 
-def mesh_data(node):
+def mesh_data(node, read_normals=True):
     """MeshData узла (ops/dff_build)."""
     from ..ops.dff_build import MeshData
     _ensure()
-    res = list(_rt().inuMeshData(node))
+    res = list(_rt().inuMeshData(node, readNormals=bool(read_normals)))
     V, F, M, N = res[0], res[1], res[2], res[3]
     md = MeshData(verts=_triples(V), faces=_faces(F),
                   matids=[int(x) for x in M])
     nrm = _triples(N)
-    md.normals = [tuple(nrm[i * 3 + k] for k in range(3)) for i in range(len(md.faces))]
+    if read_normals:
+        md.normals = [tuple(nrm[i * 3 + k] for k in range(3)) for i in range(len(md.faces))]
 
     def chan(i):
         cv, cf = res[i], res[i + 1]

@@ -1,5 +1,6 @@
 """Pipeline round trips and delayed Object TXD edits without the Max host."""
 import ast
+import contextlib
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -75,15 +76,15 @@ class ObjectEditTests(unittest.TestCase):
         return scope[name]
 
     def test_txd_commit_targets_original_object_once(self):
-        sel = SimpleNamespace(put_field=Mock())
+        sel = SimpleNamespace(put_field=Mock(), undo_block=lambda _: contextlib.nullcontext())
         edit = Mock()
         edit.isModified.return_value = True
         edit.text.return_value = '  shared_wall  '
-        old, active = object(), object()
-        ui = SimpleNamespace(_txd=edit, _txd_target=old, _obj=active)
+        old, peer, active = object(), object(), object()
+        ui = SimpleNamespace(_txd=edit, _txd_target=[old, peer], _obj=active)
         commit = self.method('_commit_txd', sel)
         commit(ui)
-        sel.put_field.assert_called_once_with([old], 'txd_name', 'shared_wall')
+        sel.put_field.assert_called_once_with([old, peer], 'txd_name', 'shared_wall')
         edit.isModified.return_value = False
         commit(ui)
         self.assertEqual(sel.put_field.call_count, 1)

@@ -781,7 +781,7 @@ class IdeFlagsEditor(BuildMixin, QtWidgets.QWidget):
     def _write(self, v):
         if self._obj is not None:
             try:
-                _sel().set_prop([self._obj], 'ide_flags', int(v))
+                _sel().edit_ide_flags(self._obj, int(v))
             except Exception as e:                     # noqa: BLE001
                 print("[INU] write IDE flags: %r" % (e,))
 
@@ -792,7 +792,12 @@ class IdeFlagsEditor(BuildMixin, QtWidgets.QWidget):
     def _on_bit(self, bit, on):
         v = self.spin.value()
         v = (v | bit) if on else (v & ~bit)
-        self.spin.setValue(v)               # → _on_int → запись и галочки
+        self.spin.blockSignals(True)
+        self.spin.setValue(v)
+        self.spin.blockSignals(False)
+        self._sync_boxes()
+        if self._obj is not None:
+            _sel().edit_ide_flags(self._obj, bool(on), bit=bit)
 
 
 class MapTab(BuildMixin, QtWidgets.QWidget):
@@ -1036,7 +1041,8 @@ class ObjectIdeIpl(BuildMixin, QtWidgets.QWidget):
         self._partner_node = None
         self._txd = QtWidgets.QLineEdit()
         self._txd.setPlaceholderText('= model name')
-        self._txd.textEdited.connect(lambda _text: setattr(self, '_txd_target', self._obj))
+        self._txd.textEdited.connect(
+            lambda _text: setattr(self, '_txd_target', _sel().ide_edit_targets(self._obj)))
         self._txd.editingFinished.connect(self._commit_txd)
         self._w_txd = QtWidgets.QWidget()
         self._w_txd.setLayout(self._labeled('TXD', self._txd, label_w=58))
@@ -1132,7 +1138,8 @@ class ObjectIdeIpl(BuildMixin, QtWidgets.QWidget):
 
     def _commit_txd(self):
         if self._txd.isModified() and self._txd_target is not None:
-            _sel().put_field([self._txd_target], 'txd_name', self._txd.text().strip())
+            with _sel().undo_block('INU: TXD name'):
+                _sel().put_field(self._txd_target, 'txd_name', self._txd.text().strip())
             self._txd.setModified(False)
 
     def _pick_lod(self):
@@ -1208,7 +1215,7 @@ class ObjectIdeIpl(BuildMixin, QtWidgets.QWidget):
             return
         typ = snap.get('active_type', 'DFF')
         self._active_type = typ
-        self._txd_target = obj
+        self._txd_target = None
         self._txd.setText(_sel().get_field(obj, 'txd_name', ''))
         self._txd.setModified(False)
         self._w_txd.setVisible(typ != 'COL')

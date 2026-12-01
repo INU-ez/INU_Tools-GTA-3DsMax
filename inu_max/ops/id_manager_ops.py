@@ -21,6 +21,7 @@
 # (в INU «LOD»+имя давало LODLOD… у импортированных LOD).
 
 import os
+from collections import Counter, defaultdict
 
 from .. import settings
 from .. import id_presets as IP
@@ -158,7 +159,7 @@ def _models_by_key(sc):
 def _ordered_keys(sc, recs, lodix, with_lods):
     """Модели выделения по порядку: модель, затем её LOD (with_lods — и не
     выделенный LOD из сцены)."""
-    keys, trailing = [], []
+    keys, trailing, seen = [], [], set()
     sel = {r.handle for r in recs}
     for r in recs:
         mt = sc.model_type(r)[0]
@@ -168,20 +169,23 @@ def _ordered_keys(sc, recs, lodix, with_lods):
         if mt == 'LOD':
             trailing.append(k)
             continue
-        if k not in keys:
+        if k not in seen:
             keys.append(k)
+            seen.add(k)
         lod = lodix.partner(r)
         if lod is not None and (with_lods or lod.handle in sel):
             lk = ('LOD', _ide_name(sc, lod).lower())
-            if lk not in keys:
+            if lk not in seen:
                 keys.append(lk)
+                seen.add(lk)
     for k in trailing:
-        if k not in keys:
+        if k not in seen:
             keys.append(k)
+            seen.add(k)
     return keys
 
 
-def _own_ide_ids(group, name, sc=None):
+def _own_ide_ids(group, name, sc=None, ide_names=None):
     """Only a row of this model may be reused; another name keeps the ID busy."""
     own = set()
     for r in group:
@@ -191,7 +195,7 @@ def _own_ide_ids(group, name, sc=None):
             if mid > 0 and rows.get(mid) == {name.casefold()}:
                 own.add(mid)
     if sc is not None:
-        all_names = _ide_names_for_scene(sc)
+        all_names = _ide_names_for_scene(sc) if ide_names is None else ide_names
         own = {mid for mid in own if all_names.get(mid) == {name.casefold()}}
     return own
 
@@ -206,12 +210,54 @@ def _own_col_records(sc, key):
 def _exclusive_col_ids(sc, key):
     collisions = _own_col_records(sc, key)
     ids = {r.get('model_id', 0) for r in collisions} - {0}
+    if not ids:
+        return ids
     for r in sc.recs:
         if r in collisions:
             continue
         if (sc.model_type(r)[0], _ide_name(sc, r).casefold()) != key:
             ids.discard(r.get('model_id', 0))
     return ids
+
+
+class _AssignmentIndex:
+    """Operation-local ID holders; update after writes, never cache across edits."""
+
+    def __init__(self, sc, lodix):
+        self.ide_names = _ide_names_for_scene(sc)
+        self.holders = defaultdict(set)
+        self.dff_ids = Counter()
+        self.cols = defaultdict(list)
+        self.owners = defaultdict(list)
+        for r in sc.recs:
+            mid = r.get('model_id', 0)
+            if mid > 0:
+                self.holders[mid].add(r.handle)
+            kind, base = sc.model_type(r)
+            if sc.is_col(r):
+                self.cols[base.casefold()].append(r)
+            if kind == 'DFF':
+                if mid > 0:
+                    self.dff_ids[mid] += 1
+                lod = lodix.partner(r)
+                if lod is not None:
+                    self.owners[lod.handle].append(r)
+
+    def foreign(self, mid, group):
+        return bool(self.holders.get(mid, set()) - {r.handle for r in group})
+
+    def write(self, sc, r, nid):
+        old = r.get('model_id', 0)
+        r.put({'model_id': int(nid)})
+        if old > 0:
+            self.holders[old].discard(r.handle)
+        self.holders[nid].add(r.handle)
+        if sc.model_type(r)[0] == 'DFF':
+            if old > 0:
+                self.dff_ids[old] -= 1
+                if not self.dff_ids[old]:
+                    del self.dff_ids[old]
+            self.dff_ids[nid] += 1
 
 
 def _fmt_ids(pairs, n=6):
@@ -252,13 +298,13 @@ def assign_models(sc, recs):
     lodix = ML.LodIndex(sc)
     by_key = _models_by_key(sc)
     keys = _ordered_keys(sc, recs, lodix, with_lods=True)
-    skip = _scene_ids(sc) | _ide_ids(sc)
+    index = _AssignmentIndex(sc, lodix)
+    ide_ids = set(index.ide_names)
+    skip = set(index.holders) | ide_ids
     done, reused, left, warn = [], 0, [], []
     for key in keys:
         group = by_key.get(key, [])
-        forbidden = ({r.get('model_id', 0) for r in sc.recs
-                      if sc.model_type(r)[0] == 'DFF' and r.get('model_id', 0) > 0}
-                     if key[0] == 'LOD' else set())
+        forbidden = index.dff_ids if key[0] == 'LOD' else {}
         zero = [r for r in group if r.get('model_id', 0) <= 0 or r.get('model_id', 0) in forbidden]
         if not zero:
             continue
@@ -275,16 +321,20 @@ def assign_models(sc, recs):
         else:
             prefer = None
             if key[0] == 'LOD':
-                handles = {r.handle for r in group}
-                owners = [r.get('model_id', 0) for r in sc.models()
-                          if sc.model_type(r)[0] == 'DFF' and
-                          (lodix.partner(r) is not None and lodix.partner(r).handle in handles)
-                          and r.get('model_id', 0) > 0]
+                owners = [r.get('model_id', 0) for lod in group
+                          for r in index.owners.get(lod.handle, ())
+                          if r.get('model_id', 0) > 0]
                 if owners:
                     prefer = min(owners) + 1
-            others = _scene_ids(sc, exclude=group)
-            own = _own_ide_ids(group, name, sc) - others - set(P.game)
-            reusable = own | (_exclusive_col_ids(sc, key) - _ide_ids(sc) - set(P.game))
+            own = {mid for mid in _own_ide_ids(group, name, sc, index.ide_names)
+                   if mid not in P.game and not index.foreign(mid, group)}
+            collisions = index.cols.get(key[1], ()) if key[0] == 'DFF' else ()
+            col_handles = {r.handle for r in collisions}
+            group_handles = {r.handle for r in group}
+            col_ids = {r.get('model_id', 0) for r in collisions} - {0}
+            exclusive = {mid for mid in col_ids
+                         if not (index.holders.get(mid, set()) - col_handles - group_handles)}
+            reusable = own | (exclusive - ide_ids - set(P.game))
             if prefer in own and prefer not in P.ids():
                 P.reserve(prefer, name)
                 nid = prefer
@@ -299,7 +349,7 @@ def assign_models(sc, recs):
                 warn.append("«%s»: ID %d %s — the LOD got %d" % (name, prefer, reason, nid))
             done.append((name, nid))
         for r in zero:
-            r.put({'model_id': int(nid)})
+            index.write(sc, r, nid)
     P.save()
     return done, reused, left, warn
 
@@ -316,17 +366,25 @@ def id_manager_assign_from(start_id=321, skip_occupied=True):
     by_key = _models_by_key(sc)
     recs = [r for r in sc.pick(nodes) if sc.model_type(r)[0] != 'COL']
     keys = _ordered_keys(sc, recs, lodix, with_lods=False)
+    ide_names = _ide_names_for_scene(sc)
+    cols = defaultdict(list)
+    for r in sc.recs:
+        if sc.is_col(r):
+            cols[sc.model_type(r)[1].casefold()].append(r)
+    def own_cols(key):
+        return cols.get(key[1], []) if key[0] == 'DFF' else []
     affected = [r for k in keys for r in by_key.get(k, [])]
-    affected += [r for k in keys for r in _own_col_records(sc, k)]
+    affected += [r for k in keys for r in own_cols(k)]
     old_ids = {r.get('model_id', 0) for r in affected} - {0}
     others = _scene_ids(sc, exclude=affected)
-    own = set().union(*[_own_ide_ids(by_key.get(k, []), k[1], sc) for k in keys]) if keys else set()
-    ide_foreign = _ide_ids(sc) - own
+    own_by_key = {k: _own_ide_ids(by_key.get(k, []), k[1], sc, ide_names) for k in keys}
+    own = set().union(*own_by_key.values()) if keys else set()
+    ide_foreign = set(ide_names) - own
     used = set(P.used()) | others | ide_foreign | set(P.game)
     used -= old_ids - set(P.game) - others - ide_foreign
     preset_used = P.used()
     for key in keys:
-        for mid in _own_ide_ids(by_key.get(key, []), key[1], sc):
+        for mid in own_by_key[key]:
             if mid not in P.game and mid not in others and preset_used.get(mid, key[1]).casefold() == key[1]:
                 used.discard(mid)
     cur = max(1, int(start_id))
@@ -342,7 +400,7 @@ def id_manager_assign_from(start_id=321, skip_occupied=True):
             elif cur in used:
                 clashes += 1
             name = _ide_name(sc, group[0])
-            for r in group + _own_col_records(sc, key):
+            for r in group + own_cols(key):
                 r.put({'model_id': int(cur)})
             P.reserve(cur, name)
             used.add(cur)

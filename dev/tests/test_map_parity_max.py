@@ -166,6 +166,23 @@ class LodTests(unittest.TestCase):
 
 
 class IdTests(unittest.TestCase):
+    def test_bulk_assign_reads_ide_index_once_and_keeps_copies(self):
+        with tempfile.TemporaryDirectory() as tmp, options(), \
+             patch.object(IP, 'presets_dir', return_value=tmp), \
+             patch.object(IM, 'active', return_value='test'):
+            count = 11011
+            IP.save('test', [(500 + i, None) for i in range(count)])
+            recs = [Rec(i + 1, 'model%d' % i) for i in range(count)]
+            copy = Rec(count + 1, 'model0')
+            sc = scene(recs + [copy])
+            with patch.object(IM, '_ide_names_for_scene', wraps=IM._ide_names_for_scene) as read:
+                done, reused, left, warn = IM.assign_models(sc, recs)
+            self.assertEqual(len(done), count)
+            self.assertEqual((reused, left, warn), (0, [], []))
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual([r.get('model_id', 0) for r in recs], list(range(500, 500 + count)))
+            self.assertEqual(copy.get('model_id', 0), 500)
+
     def test_selected_lod_is_ordered_after_model(self):
         a=Rec(1,'house',model_id=500,lod_object=2)
         b=Rec(2,'house_LOD',kind='LOD',base='house')
